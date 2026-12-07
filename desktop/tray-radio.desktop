@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=TrayRadio
+GenericName=Internet Radio Player
+Comment=Play internet radio streams from the system tray
+Exec=@APP_DIR@/tray_radio.py
+Icon=audio-volume-high
+Terminal=false
+Categories=AudioVideo;Audio;Player;GTK;
+Keywords=radio;music;stream;tray;mpv;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true

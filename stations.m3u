@@ -1,0 +1,12 @@
+#EXTM3U
+# Extra stations for TrayRadio - edit freely, the list reloads automatically.
+#EXTINF:-1 tvg-logo="",538 TOP 50
+https://playerservices.streamtheworld.com/api/livestream-redirect/TLPSTR13AAC.aac
+#EXTINF:-1 tvg-logo="",SomaFM Groove Salad
+https://ice2.somafm.com/groovesalad-128-mp3
+#EXTINF:-1 tvg-logo="",SomaFM Drone Zone
+https://ice2.somafm.com/dronezone-128-mp3
+#EXTINF:-1 tvg-logo="",SomaFM Secret Agent
+https://ice2.somafm.com/secretagent-128-mp3
+#EXTINF:-1 tvg-logo="",SomaFM Indie Pop Rocks
+https://ice2.somafm.com/indiepop-128-mp3
