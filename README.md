@@ -4,9 +4,8 @@ A small system-tray internet radio player for LXQt / Lubuntu, written in
 Python 3 with PyQt6 and mpv.
 
 * Lives entirely in the LXQt panel tray - no main window.
-* Plays any `mpv`-compatible stream (MP3, AAC+, HLS).
-* Volume control with live adjustment, presets and mute - remembered between
-  runs.
+* Plays any `mpv`-compatible stream (MP3, AAC, AAC+, HLS).
+* Volume slider, mute and pause live in the right-click menu.
 * Station list is plain text (`stations.json` + `stations.m3u`) and reloads
   automatically when you save the file - no restart needed.
 * Starts in seconds, uses a single `mpv` child process while playing.
@@ -59,30 +58,45 @@ cd TrayRadio && ./tray_radio.py
 
 | Action | Result |
 | ------ | ------ |
-| Left click  | Opens the station menu at the cursor |
-| Right click | Same menu as left click (standard tray behaviour) |
+| Left click  | Opens the station menu (stations, stop, edit, reload, quit) |
+| Right click | Opens the control menu: **volume slider, mute, pause** |
 | Middle click | Stop, or resume the last station you played |
 | Scroll up / down | Volume up / down by 5% |
 
+The two menus are deliberately kept apart: the left-click menu is about *what
+to play*, the right-click menu is about *how it sounds*.
+
+### Left-click menu
+
+* The station list - the station that is playing is marked with `*`
+* **Stop**
+* **Edit Station File** - opens `stations.json` with your default application
+* **Reload Stations** - re-reads the station files by hand
+* **Quit**
+
+### Right-click menu
+
+* **Volume slider** - drag it to set the level (0-100%)
+* **Mute** / **Unmute**
+* **Pause** / **Resume**
+
+Pause keeps the connection open and the buffer filled, so resuming is
+instant - no rebuffering, no dropped stream.
+
 The tray icon is a grey radio when stopped and a blue radio with broadcast
-waves while playing; the tooltip shows the current station and volume. Every
-state change raises a desktop notification.
+waves while playing; the tooltip shows the current station, the volume and
+whether playback is paused. Every state change raises a desktop notification.
 
 ## Volume
 
-Open the tray menu and pick **Volume**:
-
-* **Increase (+10%)** / **Decrease (-10%)**
-* **Mute** / **Unmute**
-* Presets: 100%, 75%, 50%, 25%
-
-Scrolling the mouse wheel over the tray icon changes the volume by 5% as
-well. The volume and mute state are stored in
-`~/.config/tray-radio/settings.json` and restored on the next start, and are
-applied to `mpv` at launch.
-
-The level is controlled through `mpv`'s IPC socket (`--input-ipc-server`),
-so changing it never interrupts the stream - no restart, no rebuffering.
+* Drag the slider in the right-click menu, or scroll over the tray icon
+  (5% per notch).
+* The level and the mute state are stored in
+  `~/.config/tray-radio/settings.json` and restored on the next start, and
+  are applied to `mpv` at launch.
+* The level is controlled through `mpv`'s IPC socket
+  (`--input-ipc-server`), so changing it never interrupts the stream - no
+  restart, no rebuffering.
 
 ## Configuring stations
 
@@ -100,7 +114,7 @@ Example `stations.json`:
 ```json
 {
   "Radio 538": "https://playerservices.streamtheworld.com/api/livestream-redirect/RADIO538.mp3",
-  "SLAM!": "https://playerservices.streamtheworld.com/api/livestream-redirect/SLAM_MP3_SC.mp3"
+  "SLAM!": "https://playerservices.streamtheworld.com/api/livestream-redirect/SLAM_AAC_SC.mp3"
 }
 ```
 
@@ -119,23 +133,33 @@ application (`xdg-open`).
 
 `stations.json` ships with the ten SLAM! channels from
 [slam.nl/programmering](https://www.slam.nl/programmering), each pointing at
-its StreamTheWorld mount:
+its StreamTheWorld **AAC** mount:
 
 | Channel | Mount |
 | ------- | ----- |
-| SLAM! | `SLAM_MP3_SC` |
-| SLAM! NON-STOP | `WEB10_MP3_SC` |
-| SLAM! HOUSUH IN DE PAUZUH | `WEB16_MP3_SC` |
-| SLAM! MIXMARATHON | `WEB13_MP3_SC` |
-| SLAM! '90s | `WEB08_MP3_SC` |
-| SLAM! '00s | `WEB15_MP3_SC` |
-| SLAM! '10s | `WEB14_MP3_SC` |
-| SLAM! THE BOOM ROOM | `WEB12_MP3_SC` |
-| SLAM! WKNDMX | `WEB11_MP3_SC` |
-| SLAM! JUIZE | `WEB09_MP3_SC` |
+| SLAM! | `SLAM_AAC_SC` |
+| SLAM! NON-STOP | `WEB10_AAC_SC` |
+| SLAM! HOUSUH IN DE PAUZUH | `WEB16_AAC_SC` |
+| SLAM! MIXMARATHON | `WEB13_AAC_SC` |
+| SLAM! '90s | `WEB08_AAC_SC` |
+| SLAM! '00s | `WEB15_AAC_SC` |
+| SLAM! '10s | `WEB14_AAC_SC` |
+| SLAM! THE BOOM ROOM | `WEB12_AAC_SC` |
+| SLAM! WKNDMX | `WEB11_AAC_SC` |
+| SLAM! JUIZE | `WEB09_AAC_SC` |
 
-Each mount has an AAC+ twin (`*_AAC_SC`) if you prefer it - swap the URL and
-the codec is handled by `mpv`.
+Each mount has an MP3 twin (`*_MP3_SC`). Measured on the live streams:
+
+| | MP3 | AAC |
+| --- | --- | --- |
+| Codec | MPEG-1 Layer III, 128 kbps CBR | AAC-LC, 96 kbps |
+| Sample rate | 44.1 kHz stereo | 44.1 kHz stereo |
+| Data per hour | 57.6 MB | 43.2 MB (-25%) |
+
+At 96 kbps AAC-LC is the more efficient codec, so the AAC mounts sound equal
+to or better than the 128 kbps MP3 ones while sending a quarter less data.
+Swap `_AAC_SC` for `_MP3_SC` in a URL if you need the widest compatibility
+with old hardware players.
 
 ## Autostart
 

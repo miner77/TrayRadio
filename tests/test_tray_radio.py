@@ -173,6 +173,21 @@ class PlayerVolumeTests(unittest.TestCase):
         self.assertEqual(restored.volume, 55)
         self.assertFalse(restored.muted)
 
+    def test_toggle_pause(self) -> None:
+        self.player.toggle_pause()
+        self.assertTrue(self.player.paused)
+        commands = [c["command"] for c in self.server.received]
+        self.assertIn(["set_property", "pause", True], commands)
+        self.player.toggle_pause()
+        self.assertFalse(self.player.paused)
+        commands = [c["command"] for c in self.server.received]
+        self.assertIn(["set_property", "pause", False], commands)
+
+    def test_pause_does_not_change_volume(self) -> None:
+        self.player.set_volume(45)
+        self.player.toggle_pause()
+        self.assertEqual(self.player.volume, 45)
+
 
 if __name__ == "__main__":
     unittest.main()

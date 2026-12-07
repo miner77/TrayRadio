@@ -22,9 +22,19 @@ import tempfile
 import time
 from pathlib import Path
 
-from PyQt6.QtCore import QEvent, QFileSystemWatcher, QObject, QTimer
+from PyQt6.QtCore import QEvent, QFileSystemWatcher, QObject, QTimer, Qt
 from PyQt6.QtGui import QCursor, QIcon
-from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PyQt6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QSlider,
+    QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
+    QWidgetAction,
+)
 
 APP_DIR = Path(__file__).resolve().parent
 JSON_FILE = APP_DIR / "stations.json"
@@ -39,8 +49,6 @@ CONFIG_DIR = (
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
 
 DEFAULT_VOLUME = 70
-VOLUME_PRESETS = (100, 75, 50,  25)
-VOLUME_STEP = 10
 WHEEL_STEP = 5
 
 
@@ -125,7 +133,7 @@ def ensure_default_station_file() -> None:
         return
     try:
         JSON_FILE.write_text(
-            json.dumps({"SLAM!": "https://stream.slam.nl/slam"}, indent=2,
+            json.dumps({"SLAM!": "https://stream.slam.nl/slam_aac"}, indent=2,
                        ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
@@ -192,6 +200,7 @@ class Player(QObject):
         self.last_url: str | None = None
         self.volume: int = DEFAULT_VOLUME
         self.muted: bool = False
+        self.paused: bool = False
         self._ipc_path: str | None = None
         self._ipc_dir: str | None = None
 
@@ -258,6 +267,14 @@ class Player(QObject):
         self.muted = not self.muted
         self._ipc(["set_property", "mute", self.muted])
 
+    def set_paused(self, paused: bool) -> None:
+        """Pause or resume playback without tearing the stream down."""
+        self.paused = paused
+        self._ipc(["set_property", "pause", paused])
+
+    def toggle_pause(self) -> None:
+        self.set_paused(not self.paused)
+
     # -- playback ----------------------------------------------------------- #
     def play(self, name: str, url: str) -> bool:
         """Start playback of `url`. Returns True when mpv was launched."""
@@ -299,12 +316,14 @@ class Player(QObject):
         self._ipc_dir, self._ipc_path = ipc_dir, ipc_path
         self.station_name, self.station_url = name, url
         self.last_name, self.last_url = name, url
+        self.paused = False
         return True
 
     def stop(self) -> None:
         proc, self.process = self.process, None
         self.station_name = None
         self.station_url = None
+        self.paused = False
         if proc is not None and proc.poll() is None:
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
@@ -353,9 +372,19 @@ class TrayRadio(QSystemTrayIcon):
         self.setToolTip("TrayRadio - stopped")
         self.activated.connect(self._on_activated)
 
+        # Left click opens this menu: the station list and the app actions.
         self.menu = QMenu()
         self._rebuild_menu()
-        self.setContextMenu(self.menu)
+
+        # Right click opens this menu: volume slider, mute and pause only.
+        self.context_menu = QMenu()
+        self._build_context_menu()
+        self.setContextMenu(self.context_menu)
+
+        # Debounced persistence of the volume while the slider is dragged.
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.timeout.connect(self._save_settings)
 
         self.watcher.directoryChanged.connect(self._reload)
         self.watcher.fileChanged.connect(self._reload)
@@ -385,12 +414,18 @@ class TrayRadio(QSystemTrayIcon):
     def _update_status(self) -> None:
         playing = self.player.is_playing
         self.setIcon(self._icon(playing=playing))
-        if playing:
+        if playing and self.player.paused:
+            self.setToolTip(
+                f"TrayRadio - {self.player.station_name} - paused"
+                f" - vol {self.player.volume_label}"
+            )
+        elif playing:
             self.setToolTip(
                 f"TrayRadio - {self.player.station_name} - vol {self.player.volume_label}"
             )
         else:
             self.setToolTip(f"TrayRadio - stopped - vol {self.player.volume_label}")
+        self._refresh_context_menu()
 
     # -- menu --------------------------------------------------------------- #
     def _rebuild_menu(self) -> None:
@@ -428,35 +463,63 @@ class TrayRadio(QSystemTrayIcon):
         self.menu.addAction(self.reload_action)
 
         self.menu.addSeparator()
-        self._build_volume_menu()
-        self.menu.addSeparator()
 
         quit_action = self.menu.addAction("Quit")
         quit_action.triggered.connect(self.quit_app)
         self.menu.addAction(quit_action)
 
-    def _build_volume_menu(self) -> None:
-        volume_menu = self.menu.addMenu("Volume")
-        volume_menu.setToolTip("Scroll on the tray icon to change the volume")
+    def _build_context_menu(self) -> None:
+        """Right-click menu: a volume slider, mute and pause - nothing else."""
+        self.context_menu.clear()
 
-        louder = volume_menu.addAction(f"Increase  (+{VOLUME_STEP}%)")
-        louder.triggered.connect(lambda: self.adjust_volume(VOLUME_STEP))
-        quieter = volume_menu.addAction(f"Decrease  (-{VOLUME_STEP}%)")
-        quieter.triggered.connect(lambda: self.adjust_volume(-VOLUME_STEP))
+        panel = QWidget()
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(10, 6, 10, 6)
 
-        mute_action = volume_menu.addAction("Unmute" if self.player.muted else "Mute")
-        mute_action.triggered.connect(self.toggle_mute)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Volume"))
 
-        volume_menu.addSeparator()
-        for preset in VOLUME_PRESETS:
-            action = volume_menu.addAction(f"{preset}%")
-            action.setCheckable(True)
-            action.setChecked(
-                not self.player.muted and self.player.volume == preset
-            )
-            action.triggered.connect(
-                lambda _checked=False, p=preset: self.set_volume(p)
-            )
+        self.volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self.volume_slider.setRange(0, 100)
+        self.volume_slider.setValue(self.player.volume)
+        self.volume_slider.setMinimumWidth(160)
+        self.volume_slider.setToolTip("Scroll on the tray icon to change the volume")
+        self.volume_slider.valueChanged.connect(self._slider_changed)
+        row.addWidget(self.volume_slider, 1)
+
+        self.volume_value_label = QLabel(f"{self.player.volume}%")
+        self.volume_value_label.setMinimumWidth(38)
+        self.volume_value_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        row.addWidget(self.volume_value_label)
+
+        panel_layout.addLayout(row)
+        panel_action = QWidgetAction(self.context_menu)
+        panel_action.setDefaultWidget(panel)
+        self.context_menu.addAction(panel_action)
+        self.context_menu.addSeparator()
+
+        self.mute_action = self.context_menu.addAction("Mute")
+        self.mute_action.triggered.connect(self.toggle_mute)
+
+        self.pause_action = self.context_menu.addAction("Pause")
+        self.pause_action.triggered.connect(self.toggle_pause)
+
+        self.context_menu.aboutToShow.connect(self._refresh_context_menu)
+        self._refresh_context_menu()
+
+    def _refresh_context_menu(self) -> None:
+        """Sync the right-click menu with the current player state."""
+        if not hasattr(self, "volume_slider"):
+            return
+        self.volume_slider.blockSignals(True)
+        self.volume_slider.setValue(self.player.volume)
+        self.volume_slider.blockSignals(False)
+        self.volume_value_label.setText(f"{self.player.volume}%")
+        self.mute_action.setText("Unmute" if self.player.muted else "Mute")
+        self.pause_action.setText("Resume" if self.player.paused else "Pause")
+        self.pause_action.setEnabled(self.player.is_playing)
 
     # -- actions ------------------------------------------------------------ #
     def play_station(self, name: str, url: str) -> None:
@@ -489,10 +552,30 @@ class TrayRadio(QSystemTrayIcon):
         self.player.toggle_mute()
         self._after_volume_change()
 
-    def _after_volume_change(self) -> None:
-        save_settings(self.player.settings())
+    def toggle_pause(self) -> None:
+        if not self.player.is_playing:
+            return
+        self.player.toggle_pause()
         self._update_status()
-        self._rebuild_menu()
+        name = self.player.station_name or "station"
+        if self.player.paused:
+            notify("Paused", f"Paused {name}")
+        else:
+            notify("Resumed", f"Resumed {name}")
+
+    def _slider_changed(self, value: int) -> None:
+        """The slider was moved - apply it live, persist it with a delay."""
+        self.player.set_volume(value)
+        self.volume_value_label.setText(f"{self.player.volume}%")
+        self._update_status()
+        self._save_timer.start(500)
+
+    def _save_settings(self) -> None:
+        save_settings(self.player.settings())
+
+    def _after_volume_change(self) -> None:
+        self._save_timer.start(500)
+        self._update_status()
 
     def edit_station_file(self) -> None:
         target = JSON_FILE if JSON_FILE.exists() else (
@@ -567,6 +650,7 @@ class TrayRadio(QSystemTrayIcon):
             self.player.process = None
             self.player.station_name = None
             self.player.station_url = None
+            self.player.paused = False
             self._update_status()
             self._rebuild_menu()
             notify("Playback ended", f"{name} stopped unexpectedly")
