@@ -5,6 +5,7 @@ TrayRadio - a lightweight system tray internet radio player for LXQt/Lubuntu.
 * Plays streams with `mpv` as a clean background subprocess.
 * Stations are loaded from `stations.json` and/or `stations.m3u` next to this
   script and are hot-reloaded whenever the files change.
+* Volume is controlled through mpv's IPC socket and remembered between runs.
 * Lives in the LXQt system tray (QSystemTrayIcon) - no main window.
 """
 
@@ -14,29 +15,33 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
-from PyQt6.QtCore import QFileSystemWatcher, QObject, QTimer
+from PyQt6.QtCore import QEvent, QFileSystemWatcher, QObject, QTimer
 from PyQt6.QtGui import QCursor, QIcon
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 APP_DIR = Path(__file__).resolve().parent
 JSON_FILE = APP_DIR / "stations.json"
 M3U_FILE = APP_DIR / "stations.m3u"
+ICONS_DIR = APP_DIR / "icons"
+ICON_STOPPED_FILE = ICONS_DIR / "tray-radio-stopped.svg"
+ICON_PLAYING_FILE = ICONS_DIR / "tray-radio-playing.svg"
 
-ICON_STOPPED = "audio-volume-muted"
-ICON_PLAYING = "audio-volume-high"
+CONFIG_DIR = (
+    Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "tray-radio"
+)
+SETTINGS_FILE = CONFIG_DIR / "settings.json"
 
-DEFAULT_STATIONS = {
-    "Radio_FM": "https://stream.radiofm.sk/radiofm.mp3",
-    "Radio_Regina": "https://stream.regina.sk/regina128.mp3",
-    "Radio_Slovensko": "https://slim.sme.sk/live/128.m3u8",
-    "SomaFM_Groove_Salad": "https://ice2.somafm.com/groovesalad-128-mp3",
-    "SomaFM_Drone_Zone": "https://ice2.somafm.com/dronezone-128-mp3",
-    "SomaFM_Secret_Agent": "https://ice2.somafm.com/secretagent-128-mp3",
-}
+DEFAULT_VOLUME = 70
+VOLUME_PRESETS = (100, 75, 50,  25)
+VOLUME_STEP = 10
+WHEEL_STEP = 5
 
 
 # --------------------------------------------------------------------------- #
@@ -120,13 +125,37 @@ def ensure_default_station_file() -> None:
         return
     try:
         JSON_FILE.write_text(
-            json.dumps(DEFAULT_STATIONS, indent=2, ensure_ascii=False) + "\n",
+            json.dumps({"SLAM!": "https://stream.slam.nl/slam"}, indent=2,
+                       ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
     except OSError as exc:
         print(f"[tray-radio] cannot create {JSON_FILE}: {exc}", file=sys.stderr)
         return
     print(f"[tray-radio] generated default {JSON_FILE}")
+
+
+# --------------------------------------------------------------------------- #
+# Settings (volume is remembered between runs)
+# --------------------------------------------------------------------------- #
+def load_settings() -> dict:
+    """Read the persisted settings. Anything unreadable is ignored."""
+    try:
+        raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def save_settings(settings: dict) -> None:
+    """Persist the settings atomically. Failures are non-fatal."""
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = SETTINGS_FILE.with_name(SETTINGS_FILE.name + ".tmp")
+        tmp.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(SETTINGS_FILE)
+    except OSError as exc:
+        print(f"[tray-radio] cannot save settings: {exc}", file=sys.stderr)
 
 
 # --------------------------------------------------------------------------- #
@@ -161,11 +190,75 @@ class Player(QObject):
         self.station_url: str | None = None
         self.last_name: str | None = None
         self.last_url: str | None = None
+        self.volume: int = DEFAULT_VOLUME
+        self.muted: bool = False
+        self._ipc_path: str | None = None
+        self._ipc_dir: str | None = None
 
+    # -- state -------------------------------------------------------------- #
     @property
     def is_playing(self) -> bool:
         return self.process is not None and self.process.poll() is None
 
+    @property
+    def volume_label(self) -> str:
+        if self.muted:
+            return "muted"
+        return f"{self.volume}%"
+
+    def apply_settings(self, settings: dict) -> None:
+        """Take volume/mute from the persisted settings."""
+        volume = settings.get("volume")
+        if isinstance(volume, (int, float)) and not isinstance(volume, bool):
+            self.volume = max(0, min(100, int(volume)))
+        muted = settings.get("muted")
+        if isinstance(muted, bool):
+            self.muted = muted
+
+    def settings(self) -> dict:
+        return {"volume": self.volume, "muted": self.muted}
+
+    # -- mpv IPC ------------------------------------------------------------ #
+    def _ipc(self, command: list) -> dict | None:
+        """Send one command to mpv over its IPC socket."""
+        if not self._ipc_path:
+            return None
+        payload = (json.dumps({"command": command}) + "\n").encode("utf-8")
+        for _ in range(5):
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                    sock.settimeout(2.0)
+                    sock.connect(self._ipc_path)
+                    sock.sendall(payload)
+                    line = sock.makefile("rb").readline()
+                if not line:
+                    return None
+                return json.loads(line.decode("utf-8", "replace"))
+            except (FileNotFoundError, ConnectionRefusedError):
+                # mpv has not created the socket yet - retry shortly.
+                time.sleep(0.1)
+            except (OSError, json.JSONDecodeError) as exc:
+                print(f"[tray-radio] mpv IPC failed: {exc}", file=sys.stderr)
+                return None
+        return None
+
+    # -- volume ------------------------------------------------------------- #
+    def set_volume(self, percent: int) -> None:
+        """Set the playback volume (0-100). Also unmutes when raised above 0."""
+        self.volume = max(0, min(100, int(percent)))
+        self._ipc(["set_property", "volume", self.volume])
+        if self.muted and self.volume > 0:
+            self.muted = False
+            self._ipc(["set_property", "mute", False])
+
+    def adjust_volume(self, delta: int) -> None:
+        self.set_volume(self.volume + delta)
+
+    def toggle_mute(self) -> None:
+        self.muted = not self.muted
+        self._ipc(["set_property", "mute", self.muted])
+
+    # -- playback ----------------------------------------------------------- #
     def play(self, name: str, url: str) -> bool:
         """Start playback of `url`. Returns True when mpv was launched."""
         self.stop()
@@ -173,16 +266,24 @@ class Player(QObject):
             notify("TrayRadio", "mpv is not installed - cannot play audio.")
             print("[tray-radio] mpv not found in PATH", file=sys.stderr)
             return False
+
+        ipc_dir = tempfile.mkdtemp(prefix="tray-radio-")
+        ipc_path = str(Path(ipc_dir) / "mpv.sock")
+        cmd = [
+            "mpv",
+            "--no-video",
+            "--quiet",
+            "--no-terminal",
+            f"--input-ipc-server={ipc_path}",
+            f"--volume={self.volume}",
+        ]
+        if self.muted:
+            cmd.append("--mute")
+        cmd += ["--", url]
+
         try:
             self.process = subprocess.Popen(
-                [
-                    "mpv",
-                    "--no-video",
-                    "--quiet",
-                    "--no-terminal",
-                    "--",
-                    url,
-                ],
+                cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -191,9 +292,11 @@ class Player(QObject):
         except OSError as exc:
             print(f"[tray-radio] failed to start mpv: {exc}", file=sys.stderr)
             self.process = None
+            shutil.rmtree(ipc_dir, ignore_errors=True)
             notify("TrayRadio", f"Could not start mpv: {exc}")
             return False
 
+        self._ipc_dir, self._ipc_path = ipc_dir, ipc_path
         self.station_name, self.station_url = name, url
         self.last_name, self.last_url = name, url
         return True
@@ -202,26 +305,30 @@ class Player(QObject):
         proc, self.process = self.process, None
         self.station_name = None
         self.station_url = None
-        if proc is None or proc.poll() is not None:
-            return
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-        except (ProcessLookupError, PermissionError, OSError):
+        if proc is not None and proc.poll() is None:
             try:
-                proc.terminate()
-            except OSError:
-                pass
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
             except (ProcessLookupError, PermissionError, OSError):
-                proc.kill()
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
             try:
-                proc.wait(timeout=2)
+                proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                pass
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError):
+                    proc.kill()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+
+        self._ipc_path = None
+        if self._ipc_dir:
+            shutil.rmtree(self._ipc_dir, ignore_errors=True)
+            self._ipc_dir = None
 
     def toggle(self) -> None:
         """Middle-click behaviour: stop, or resume the last station."""
@@ -242,7 +349,7 @@ class TrayRadio(QSystemTrayIcon):
         self.stations: list[tuple[str, str]] = []
         self.watcher = QFileSystemWatcher(self)
 
-        self.setIcon(self._icon(ICON_STOPPED))
+        self.setIcon(self._icon(playing=False))
         self.setToolTip("TrayRadio - stopped")
         self.activated.connect(self._on_activated)
 
@@ -261,8 +368,12 @@ class TrayRadio(QSystemTrayIcon):
 
     # -- icons / status ----------------------------------------------------- #
     @staticmethod
-    def _icon(name: str) -> QIcon:
-        return QIcon.fromTheme(name)
+    def _icon(playing: bool) -> QIcon:
+        """Prefer the bundled radio icons; fall back to theme icons."""
+        path = ICON_PLAYING_FILE if playing else ICON_STOPPED_FILE
+        if path.exists():
+            return QIcon(str(path))
+        return QIcon.fromTheme("audio-volume-high" if playing else "audio-volume-muted")
 
     def _watch_paths(self) -> None:
         watched = {str(p) for p in self.watcher.files() + self.watcher.directories()}
@@ -272,12 +383,14 @@ class TrayRadio(QSystemTrayIcon):
                 self.watcher.addPath(path)
 
     def _update_status(self) -> None:
-        if self.player.is_playing:
-            self.setIcon(self._icon(ICON_PLAYING))
-            self.setToolTip(f"TrayRadio - {self.player.station_name}")
+        playing = self.player.is_playing
+        self.setIcon(self._icon(playing=playing))
+        if playing:
+            self.setToolTip(
+                f"TrayRadio - {self.player.station_name} - vol {self.player.volume_label}"
+            )
         else:
-            self.setIcon(self._icon(ICON_STOPPED))
-            self.setToolTip("TrayRadio - stopped")
+            self.setToolTip(f"TrayRadio - stopped - vol {self.player.volume_label}")
 
     # -- menu --------------------------------------------------------------- #
     def _rebuild_menu(self) -> None:
@@ -315,9 +428,35 @@ class TrayRadio(QSystemTrayIcon):
         self.menu.addAction(self.reload_action)
 
         self.menu.addSeparator()
+        self._build_volume_menu()
+        self.menu.addSeparator()
+
         quit_action = self.menu.addAction("Quit")
         quit_action.triggered.connect(self.quit_app)
         self.menu.addAction(quit_action)
+
+    def _build_volume_menu(self) -> None:
+        volume_menu = self.menu.addMenu("Volume")
+        volume_menu.setToolTip("Scroll on the tray icon to change the volume")
+
+        louder = volume_menu.addAction(f"Increase  (+{VOLUME_STEP}%)")
+        louder.triggered.connect(lambda: self.adjust_volume(VOLUME_STEP))
+        quieter = volume_menu.addAction(f"Decrease  (-{VOLUME_STEP}%)")
+        quieter.triggered.connect(lambda: self.adjust_volume(-VOLUME_STEP))
+
+        mute_action = volume_menu.addAction("Unmute" if self.player.muted else "Mute")
+        mute_action.triggered.connect(self.toggle_mute)
+
+        volume_menu.addSeparator()
+        for preset in VOLUME_PRESETS:
+            action = volume_menu.addAction(f"{preset}%")
+            action.setCheckable(True)
+            action.setChecked(
+                not self.player.muted and self.player.volume == preset
+            )
+            action.triggered.connect(
+                lambda _checked=False, p=preset: self.set_volume(p)
+            )
 
     # -- actions ------------------------------------------------------------ #
     def play_station(self, name: str, url: str) -> None:
@@ -337,6 +476,23 @@ class TrayRadio(QSystemTrayIcon):
         self._update_status()
         self._rebuild_menu()
         notify("Stopped", f"Stopped playing {name}")
+
+    def set_volume(self, percent: int) -> None:
+        self.player.set_volume(percent)
+        self._after_volume_change()
+
+    def adjust_volume(self, delta: int) -> None:
+        self.player.adjust_volume(delta)
+        self._after_volume_change()
+
+    def toggle_mute(self) -> None:
+        self.player.toggle_mute()
+        self._after_volume_change()
+
+    def _after_volume_change(self) -> None:
+        save_settings(self.player.settings())
+        self._update_status()
+        self._rebuild_menu()
 
     def edit_station_file(self) -> None:
         target = JSON_FILE if JSON_FILE.exists() else (
@@ -359,6 +515,7 @@ class TrayRadio(QSystemTrayIcon):
             notify("TrayRadio", f"Could not open {target.name}: {exc}")
 
     def quit_app(self) -> None:
+        save_settings(self.player.settings())
         self.player.stop()
         self.app.quit()
 
@@ -374,6 +531,15 @@ class TrayRadio(QSystemTrayIcon):
         print(f"[tray-radio] reloaded {len(self.stations)} station(s)", file=sys.stderr)
 
     # -- tray events -------------------------------------------------------- #
+    def event(self, event: QEvent) -> bool:
+        """Scroll on the tray icon changes the volume."""
+        if event.type() == QEvent.Type.Wheel:
+            delta = event.angleDelta().y()
+            if delta:
+                self.adjust_volume(WHEEL_STEP if delta > 0 else -WHEEL_STEP)
+                return True
+        return super().event(event)
+
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.MiddleClick:
             self.player.toggle()
@@ -425,6 +591,7 @@ def main() -> int:
         return 1
 
     tray = TrayRadio(app)
+    tray.player.apply_settings(load_settings())
     tray.stations = load_stations()
     tray._rebuild_menu()
     tray._update_status()

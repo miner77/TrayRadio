@@ -1,17 +1,12 @@
 {
-  "Rádio Slovensko": "https://icecast.stv.livebox.sk/slovensko_128.mp3",
-  "Rádio FM": "https://icecast.stv.livebox.sk/fm_128.mp3",
-  "Rádio Regina": "https://icecast.stv.livebox.sk/regina-ke_128.mp3",
-  "Rádio Regina Stred": "https://icecast.stv.livebox.sk/regina-bb_128.mp3",
-  "Rádio Regina Západ": "https://icecast.stv.livebox.sk/regina-ba_128.mp3",
-  "Rádio Klasika": "https://icecast.stv.livebox.sk/klasika_128.mp3",
-  "Rádio Liter(a)": "https://icecast.stv.livebox.sk/litera_128.mp3",
-  "Rádio RSI": "https://icecast.stv.livebox.sk/rsi_128.mp3",
-  "Rádio Patria": "https://icecast.stv.livebox.sk/patria_128.mp3",
-  "Rádio Devín": "https://icecast.stv.livebox.sk/devin_128.mp3",
-  "Rádio Junior": "https://icecast.stv.livebox.sk/junior_128.mp3",
-  "Rádio Rada": "https://icecast.stv.livebox.sk/rada_128.mp3",
-  "Radio 538": "https://playerservices.streamtheworld.com/api/livestream-redirect/RADIO538.mp3",
-  "SLAM!": "http://stream.slam.nl/slam",
-  "SLAM! (AAC)": "http://streaming.slam.nl/slam_aac"
+  "SLAM!": "https://playerservices.streamtheworld.com/api/livestream-redirect/SLAM_MP3_SC.mp3",
+  "SLAM! NON-STOP": "https://playerservices.streamtheworld.com/api/livestream-redirect/WEB10_MP3_SC.mp3",
+  "SLAM! HOUSUH IN DE PAUZUH": "https://playerservices.streamtheworld.com/api/livestream-redirect/WEB16_MP3_SC.mp3",
+  "SLAM! MIXMARATHON": "https://playerservices.streamtheworld.com/api/livestream-redirect/WEB13_MP3_SC.mp3",
+  "SLAM! '90s": "https://playerservices.streamtheworld.com/api/livestream-redirect/WEB08_MP3_SC.mp3",
+  "SLAM! '00s": "https://playerservices.streamtheworld.com/api/livestream-redirect/WEB15_MP3_SC.mp3",
+  "SLAM! '10s": "https://playerservices.streamtheworld.com/api/livestream-redirect/WEB14_MP3_SC.mp3",
+  "SLAM! THE BOOM ROOM": "https://playerservices.streamtheworld.com/api/livestream-redirect/WEB12_MP3_SC.mp3",
+  "SLAM! WKNDMX": "https://playerservices.streamtheworld.com/api/livestream-redirect/WEB11_MP3_SC.mp3",
+  "SLAM! JUIZE": "https://playerservices.streamtheworld.com/api/livestream-redirect/WEB09_MP3_SC.mp3"
 }
